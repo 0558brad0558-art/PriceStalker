@@ -14,7 +14,7 @@ export class SearchService {
   private retailerQueryService = new RetailerQueryService();
 
   /**
-   * Uses Tavily exclusively. SearXNG is intentionally not used.
+   * Uses Tavily exclusively for product discovery.
    */
   async search(query: string): Promise<SearchResult[]> {
     const tavilyApiKey = process.env.TAVILY_API_KEY?.trim();
@@ -65,7 +65,7 @@ export class SearchService {
         continue;
       }
 
-      const domain = urlObj.hostname.replace(/^www\\./, '');
+      const domain = urlObj.hostname.replace(/^www\./i, '');
       let isSupported = false;
 
       try {
