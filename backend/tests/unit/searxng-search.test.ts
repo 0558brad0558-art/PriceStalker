@@ -1,35 +1,33 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
 import { SearchService } from '../../src/services/domain/product/SearchService';
-import { settingsCache } from '../../src/utils/cache';
 
 vi.mock('axios');
-vi.mock('../../src/utils/cache');
-vi.mock('../../src/services/domain/retailer/RetailerQueryService', () => {
-  return {
-    RetailerQueryService: vi.fn().mockImplementation(() => ({
-      getRetailerForUrl: vi.fn().mockImplementation(async (url: string) => {
-        if (url.includes('amazon.com')) return { domain: 'amazon.com' };
-        return null;
-      })
-    }))
-  };
-});
+vi.mock('../../src/services/domain/retailer/RetailerQueryService', () => ({
+  RetailerQueryService: vi.fn().mockImplementation(() => ({
+    getRetailerForUrl: vi.fn().mockImplementation(async (url: string) => {
+      if (url.includes('amazon.com')) return { domain: 'amazon.com' };
+      return null;
+    })
+  }))
+}));
 
-describe('SearchService', () => {
+describe('SearchService (Tavily only)', () => {
   let searchService: SearchService;
 
   beforeEach(() => {
     delete process.env.TAVILY_API_KEY;
     vi.clearAllMocks();
     searchService = new SearchService();
-    
-    vi.mocked(settingsCache.isSearXNGEnabled).mockResolvedValue(true);
-    vi.mocked(settingsCache.getSearXNGUrl).mockResolvedValue('https://searxng.test');
   });
 
+  it('requires a Tavily API key', async () => {
+    await expect(searchService.search('MacBook Air')).rejects.toThrow('TAVILY_API_KEY is missing');
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(axios.get).not.toHaveBeenCalled();
+  });
 
-  it('should use Tavily when an API key is configured', async () => {
+  it('searches Tavily and processes supported retailer results', async () => {
     process.env.TAVILY_API_KEY = 'test-tavily-key';
     vi.mocked(axios.post).mockResolvedValue({
       data: {
@@ -43,94 +41,35 @@ describe('SearchService', () => {
 
     expect(axios.post).toHaveBeenCalledWith(
       'https://api.tavily.com/search',
-      expect.objectContaining({ api_key: 'test-tavily-key', query: 'MacBook Air' }),
+      expect.objectContaining({ api_key: 'test-tavily-key', query: 'MacBook Air', search_depth: 'basic' }),
       expect.objectContaining({ timeout: 20000 })
     );
+    expect(axios.get).not.toHaveBeenCalled();
     expect(results).toHaveLength(1);
     expect(results[0].isSupported).toBe(true);
+  });
+
+  it('reports Tavily errors without trying another provider', async () => {
+    process.env.TAVILY_API_KEY = 'test-tavily-key';
+    vi.mocked(axios.post).mockRejectedValue({
+      response: { status: 401, data: { detail: 'Unauthorized' } },
+      message: 'Request failed'
+    });
+
+    await expect(searchService.search('MacBook Air')).rejects.toThrow('Tavily product search failed (HTTP 401)');
     expect(axios.get).not.toHaveBeenCalled();
   });
 
-  it('should fall back to SearXNG when Tavily fails', async () => {
+  it('ignores malformed result URLs', async () => {
     process.env.TAVILY_API_KEY = 'test-tavily-key';
-    vi.mocked(axios.post).mockRejectedValue(new Error('Tavily unavailable'));
-    vi.mocked(axios.get).mockResolvedValue({
-      data: { results: [{ title: 'Fallback Product', url: 'https://www.amazon.com/dp/B002', content: 'SearXNG fallback' }] }
-    } as any);
-
-    const results = await searchService.search('MacBook Air');
-
-    expect(axios.get).toHaveBeenCalled();
-    expect(results[0].title).toBe('Fallback Product');
-  });
-
-  it('should throw error if SearXNG is disabled', async () => {
-    vi.mocked(settingsCache.isSearXNGEnabled).mockResolvedValue(false);
-    await expect(searchService.search('test')).rejects.toThrow('SearXNG search is disabled');
-  });
-
-  it('should throw error if SearXNG URL is missing', async () => {
-    vi.mocked(settingsCache.getSearXNGUrl).mockResolvedValue(null);
-    await expect(searchService.search('test')).rejects.toThrow('SearXNG search is disabled or not configured');
-  });
-
-  it('should fetch and process results from SearXNG', async () => {
-    const mockResults = {
-      data: {
-        results: [
-          {
-            title: 'Amazon Product',
-            url: 'https://www.amazon.com/dp/B001',
-            content: 'Great product'
-          },
-          {
-            title: 'Generic Product',
-            url: 'https://www.other.com/item',
-            content: 'Other product'
-          }
-        ]
-      }
-    };
-
-    vi.mocked(axios.get).mockResolvedValue(mockResults);
-
-    const results = await searchService.search('test');
-
-    expect(results).toHaveLength(2);
-    
-    // Check first result (Supported)
-    expect(results[0].title).toBe('Amazon Product');
-    expect(results[0].domain).toBe('amazon.com');
-    expect(results[0].isSupported).toBe(true);
-    
-    // Check second result (Generic)
-    expect(results[1].domain).toBe('other.com');
-    expect(results[1].isSupported).toBe(false);
-    
-    expect(axios.get).toHaveBeenCalledWith(
-      expect.stringContaining('/search'),
-      expect.objectContaining({
-        params: expect.objectContaining({ q: 'test', format: 'json' })
-      })
-    );
-  });
-
-  it('should handle API timeouts', async () => {
-    vi.mocked(axios.get).mockRejectedValue({ code: 'ECONNABORTED' });
-    await expect(searchService.search('test')).rejects.toThrow('SearXNG search timed out');
-  });
-
-  it('should handle malformed result URLs gracefully', async () => {
-    const mockResults = {
+    vi.mocked(axios.post).mockResolvedValue({
       data: {
         results: [
           { title: 'Bad URL', url: 'not-a-url', content: '...' },
           { title: 'Good URL', url: 'https://ok.com', content: '...' }
         ]
       }
-    };
-
-    vi.mocked(axios.get).mockResolvedValue(mockResults);
+    } as any);
 
     const results = await searchService.search('test');
     expect(results).toHaveLength(1);
