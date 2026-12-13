@@ -8,17 +8,22 @@ const searchService = new SearchService();
 
 /**
  * GET /api/products/search?q=...
- * Performs a name-based product search via SearXNG.
+ * Searches the web for product and retailer pages using Tavily.
  */
 router.get('/', asyncHandler(async (req: AuthRequest, res: Response) => {
   const { q } = req.query;
 
-  if (!q || typeof q !== 'string') {
+  if (!q || typeof q !== 'string' || !q.trim()) {
     res.status(400).json({ error: 'Search query (q) is required' });
     return;
   }
 
-  const results = await searchService.search(q);
+  if (q.trim().length > 200) {
+    res.status(400).json({ error: 'Search query must be 200 characters or fewer' });
+    return;
+  }
+
+  const results = await searchService.search(q.trim());
   res.json(results);
 }, 'Product | Search', 'Products', 'Failed to perform product search'));
 
