@@ -79,7 +79,7 @@ export class SearchService {
       if (seenUrls.has(normalizedUrl)) continue;
       seenUrls.add(normalizedUrl);
 
-      const domain = urlObj.hostname.replace(/^www\\./i, '');
+      const domain = urlObj.hostname.replace(/^www\./i, '');
       let isSupported = false;
 
       try {
