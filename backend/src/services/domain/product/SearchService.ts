@@ -15,28 +15,58 @@ export class SearchService {
   private retailerQueryService = new RetailerQueryService();
 
   /**
-   * Performs a product search using the configured SearXNG instance.
+   * Uses Tavily when TAVILY_API_KEY is configured, then falls back to SearXNG.
+   * Existing SearXNG-only installations continue to work unchanged.
    */
   async search(query: string): Promise<SearchResult[]> {
+    const tavilyApiKey = process.env.TAVILY_API_KEY?.trim();
+
+    if (tavilyApiKey) {
+      try {
+        const response = await axios.post('https://api.tavily.com/search', {
+          api_key: tavilyApiKey,
+          query,
+          search_depth: 'basic',
+          max_results: 10,
+          include_answer: false
+        }, {
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+          timeout: 20000
+        });
+
+        const rawResults = response.data?.results;
+        if (!Array.isArray(rawResults)) {
+          throw new Error('Tavily did not return a results array');
+        }
+
+        const results = await this.processResults(rawResults);
+        logger.info(`SearchService | Tavily returned ${rawResults.length} results; kept ${results.length}`, 'Product');
+        return results;
+      } catch (error: any) {
+        logger.error('SearchService | Tavily query failed; trying SearXNG fallback', 'Product', error);
+      }
+    }
+
+    return this.searchWithSearXNG(query);
+  }
+
+  private async searchWithSearXNG(query: string): Promise<SearchResult[]> {
     const enabled = await settingsCache.isSearXNGEnabled();
     const searxngUrl = await settingsCache.getSearXNGUrl();
 
     if (!enabled || !searxngUrl) {
-      throw new Error('SearXNG search is disabled or not configured in System Settings');
+      throw new Error(
+        process.env.TAVILY_API_KEY?.trim()
+          ? 'Tavily search failed and SearXNG fallback is disabled or not configured'
+          : 'SearXNG search is disabled or not configured in System Settings'
+      );
     }
 
     try {
       const cleanBaseUrl = searxngUrl.endsWith('/') ? searxngUrl.slice(0, -1) : searxngUrl;
       const searchUrl = cleanBaseUrl.includes('/search') ? cleanBaseUrl : `${cleanBaseUrl}/search`;
-
-      // Do not force a hard-coded engine list here. SearXNG may have a
-      // different enabled-engine configuration; forcing google,bing,duckduckgo
-      // can result in no usable engines and an empty results array.
       const response = await axios.get(searchUrl, {
-        params: {
-          q: query,
-          format: 'json'
-        },
+        params: { q: query, format: 'json' },
         headers: { Accept: 'application/json' },
         responseType: 'json',
         timeout: 20000
@@ -45,61 +75,60 @@ export class SearchService {
       const rawResults = response.data?.results;
       if (!Array.isArray(rawResults)) {
         logger.error(
-          `SearchService | SearXNG returned an unexpected response (HTTP ${response.status}, content-type ${response.headers['content-type'] || 'unknown'})`,
+          `SearchService | SearXNG returned an unexpected response (HTTP ${response.status}, content-type ${response.headers?.['content-type'] || 'unknown'})`,
           'Product'
         );
         throw new Error('SearXNG did not return JSON search results. Check that JSON format is enabled on the SearXNG instance.');
       }
 
-      const processedResults: SearchResult[] = [];
-
-      for (const result of rawResults) {
-        if (!result || typeof result.url !== 'string') continue;
-
-        let urlObj: URL;
-        try {
-          urlObj = new URL(result.url);
-          if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') continue;
-        } catch {
-          continue;
-        }
-
-        const domain = urlObj.hostname.replace(/^www\./, '');
-        let isSupported = false;
-
-        try {
-          const config = await this.retailerQueryService.getRetailerForUrl(result.url);
-          isSupported = !!config;
-        } catch (error: any) {
-          logger.error(
-            `SearchService | Retailer lookup failed for ${domain}: ${error?.message || 'unknown error'}`,
-            'Product'
-          );
-        }
-
-        processedResults.push({
-          title: result.title || domain,
-          url: result.url,
-          content: result.content || '',
-          domain,
-          isSupported
-        });
-      }
-
-      logger.info(
-        `SearchService | SearXNG returned ${rawResults.length} results; kept ${processedResults.length}`,
-        'Product'
-      );
-
-      return processedResults;
+      const results = await this.processResults(rawResults);
+      logger.info(`SearchService | SearXNG returned ${rawResults.length} results; kept ${results.length}`, 'Product');
+      return results;
     } catch (error: any) {
       logger.error('SearchService | SearXNG query failed', 'Product', error);
-
       if (error.code === 'ECONNABORTED') {
         throw new Error('SearXNG search timed out. Please check your network or SearXNG instance.');
       }
-
       throw new Error(`Search failed: ${error.response?.data?.error || error.message}`);
     }
+  }
+
+  private async processResults(rawResults: any[]): Promise<SearchResult[]> {
+    const processedResults: SearchResult[] = [];
+
+    for (const result of rawResults) {
+      if (!result || typeof result.url !== 'string') continue;
+
+      let urlObj: URL;
+      try {
+        urlObj = new URL(result.url);
+        if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') continue;
+      } catch {
+        continue;
+      }
+
+      const domain = urlObj.hostname.replace(/^www\./, '');
+      let isSupported = false;
+
+      try {
+        const config = await this.retailerQueryService.getRetailerForUrl(result.url);
+        isSupported = !!config;
+      } catch (error: any) {
+        logger.error(
+          `SearchService | Retailer lookup failed for ${domain}: ${error?.message || 'unknown error'}`,
+          'Product'
+        );
+      }
+
+      processedResults.push({
+        title: result.title || domain,
+        url: result.url,
+        content: result.content || '',
+        domain,
+        isSupported
+      });
+    }
+
+    return processedResults;
   }
 }
