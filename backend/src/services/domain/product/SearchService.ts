@@ -15,20 +15,26 @@ export class SearchService {
 
   /**
    * Uses Tavily exclusively for product discovery.
+   * Biases general web search toward retailer/product pages rather than reviews
+   * and news, then prioritizes retailers configured for price extraction.
    */
   async search(query: string): Promise<SearchResult[]> {
     const tavilyApiKey = process.env.TAVILY_API_KEY?.trim();
+    const cleanQuery = query.trim();
 
     if (!tavilyApiKey) {
       throw new Error('Tavily search is not configured: TAVILY_API_KEY is missing from the backend environment');
+    }
+    if (!cleanQuery) {
+      throw new Error('A product search query is required');
     }
 
     try {
       const response = await axios.post('https://api.tavily.com/search', {
         api_key: tavilyApiKey,
-        query,
+        query: `${cleanQuery} price buy online retailer store`,
         search_depth: 'basic',
-        max_results: 10,
+        max_results: 15,
         include_answer: false
       }, {
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -41,7 +47,10 @@ export class SearchService {
       }
 
       const results = await this.processResults(rawResults);
-      logger.info(`SearchService | Tavily returned ${rawResults.length} results; kept ${results.length}`, 'Product');
+      // Put supported retailers first so the most useful add-to-track options
+      // are visible before general product pages.
+      results.sort((a, b) => Number(b.isSupported) - Number(a.isSupported));
+      logger.info(`SearchService | Tavily returned ${rawResults.length} results; kept ${results.length} (${results.filter(result => result.isSupported).length} supported retailers)`, 'Product');
       return results;
     } catch (error: any) {
       const status = error?.response?.status;
@@ -53,6 +62,7 @@ export class SearchService {
 
   private async processResults(rawResults: any[]): Promise<SearchResult[]> {
     const processedResults: SearchResult[] = [];
+    const seenUrls = new Set<string>();
 
     for (const result of rawResults) {
       if (!result || typeof result.url !== 'string') continue;
@@ -65,11 +75,15 @@ export class SearchService {
         continue;
       }
 
-      const domain = urlObj.hostname.replace(/^www\./i, '');
+      const normalizedUrl = urlObj.toString();
+      if (seenUrls.has(normalizedUrl)) continue;
+      seenUrls.add(normalizedUrl);
+
+      const domain = urlObj.hostname.replace(/^www\\./i, '');
       let isSupported = false;
 
       try {
-        const config = await this.retailerQueryService.getRetailerForUrl(result.url);
+        const config = await this.retailerQueryService.getRetailerForUrl(normalizedUrl);
         isSupported = !!config;
       } catch (error: any) {
         logger.error(`SearchService | Retailer lookup failed for ${domain}: ${error?.message || 'unknown error'}`, 'Product');
@@ -77,7 +91,7 @@ export class SearchService {
 
       processedResults.push({
         title: result.title || domain,
-        url: result.url,
+        url: normalizedUrl,
         content: result.content || '',
         domain,
         isSupported
