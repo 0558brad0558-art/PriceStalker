@@ -20,11 +20,48 @@ describe('SearchService', () => {
   let searchService: SearchService;
 
   beforeEach(() => {
+    delete process.env.TAVILY_API_KEY;
     vi.clearAllMocks();
     searchService = new SearchService();
     
     vi.mocked(settingsCache.isSearXNGEnabled).mockResolvedValue(true);
     vi.mocked(settingsCache.getSearXNGUrl).mockResolvedValue('https://searxng.test');
+  });
+
+
+  it('should use Tavily when an API key is configured', async () => {
+    process.env.TAVILY_API_KEY = 'test-tavily-key';
+    vi.mocked(axios.post).mockResolvedValue({
+      data: {
+        results: [
+          { title: 'Amazon Product', url: 'https://www.amazon.com/dp/B001', content: 'Found with Tavily' }
+        ]
+      }
+    } as any);
+
+    const results = await searchService.search('MacBook Air');
+
+    expect(axios.post).toHaveBeenCalledWith(
+      'https://api.tavily.com/search',
+      expect.objectContaining({ api_key: 'test-tavily-key', query: 'MacBook Air' }),
+      expect.objectContaining({ timeout: 20000 })
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0].isSupported).toBe(true);
+    expect(axios.get).not.toHaveBeenCalled();
+  });
+
+  it('should fall back to SearXNG when Tavily fails', async () => {
+    process.env.TAVILY_API_KEY = 'test-tavily-key';
+    vi.mocked(axios.post).mockRejectedValue(new Error('Tavily unavailable'));
+    vi.mocked(axios.get).mockResolvedValue({
+      data: { results: [{ title: 'Fallback Product', url: 'https://www.amazon.com/dp/B002', content: 'SearXNG fallback' }] }
+    } as any);
+
+    const results = await searchService.search('MacBook Air');
+
+    expect(axios.get).toHaveBeenCalled();
+    expect(results[0].title).toBe('Fallback Product');
   });
 
   it('should throw error if SearXNG is disabled', async () => {
