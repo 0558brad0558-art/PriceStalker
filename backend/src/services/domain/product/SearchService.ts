@@ -38,9 +38,9 @@ export class SearchService {
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new Error('URL must use HTTP or HTTPS');
       }
-      parsed.pathname = parsed.pathname.replace(/\\/+$/, '');
+      parsed.pathname = parsed.pathname.replace(/\/+$/, '');
       if (!parsed.pathname.endsWith('/search')) {
-        parsed.pathname = `${parsed.pathname}/search`.replace(/^\\/search$/, '/search');
+        parsed.pathname = `${parsed.pathname}/search`.replace(/^\/search$/, '/search');
       }
       parsed.search = '';
       parsed.hash = '';
@@ -86,7 +86,7 @@ export class SearchService {
         continue;
       }
 
-      const domain = urlObj.hostname.replace(/^www\\./, '');
+      const domain = urlObj.hostname.replace(/^www\./, '');
       let isSupported = false;
 
       try {
