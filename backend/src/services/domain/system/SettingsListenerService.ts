@@ -10,14 +10,26 @@ import {
 export function startSettingsListener() {
   if (process.env.NODE_ENV === 'test') return;
 
-  const connectionString = process.env.DATABASE_DIRECT_URL;
+  // Prisma deployments may expose only DATABASE_URL. Prefer the direct URL
+  // (required for reliable LISTEN/NOTIFY sessions), but fall back to the
+  // application's configured connection so cache invalidation still works
+  // when a separate direct URL has not been configured.
+  const connectionString =
+    process.env.DATABASE_DIRECT_URL || process.env.DATABASE_URL;
 
   if (!connectionString) {
-    logger.error(
-      'Settings Listener | DATABASE_DIRECT_URL is missing',
+    logger.warn(
+      'Settings Listener | DATABASE_DIRECT_URL and DATABASE_URL are missing; settings cache will use its TTL',
       'Database'
     );
     return;
+  }
+
+  if (!process.env.DATABASE_DIRECT_URL) {
+    logger.warn(
+      'Settings Listener | DATABASE_DIRECT_URL is missing; falling back to DATABASE_URL',
+      'Database'
+    );
   }
 
   let client: Client | null = null;
